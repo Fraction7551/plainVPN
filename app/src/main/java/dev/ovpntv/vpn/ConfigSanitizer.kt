@@ -4,7 +4,9 @@ package dev.ovpntv.vpn
  * Rewrites an imported profile into one the embedded OpenVPN can run on Android.
  *
  * Directives that run programs, load plugins, write files or open a management port
- * are dropped. Credentials always go through the management interface, so
+ * are dropped, and so are ones that read a separate file (`ca ca.crt`): a profile is one
+ * file, so certificates and keys must be inline, and a file path could otherwise point
+ * anywhere in the app's storage. Credentials always go through the management interface, so
  * `auth-user-pass <file>` becomes a bare `auth-user-pass`. OpenVPN is also started with
  * `--script-security 0` after `--config`, so a script that slips through still can't run.
  *
@@ -30,6 +32,32 @@ object ConfigSanitizer {
     )
 
     /**
+     * Directives whose first argument names a file to read (options.c, the `is_inline` ones
+     * plus `askpass`). Their inline `<ca>...</ca>` form is a block, not a directive, so it is
+     * never matched here.
+     */
+    private val fileDirectives = setOf(
+        "ca", "cert", "key", "dh", "extra-certs", "pkcs12", "crl-verify",
+        "tls-auth", "tls-crypt", "tls-crypt-v2", "secret", "askpass",
+        "auth-gen-token-secret", "http-proxy-user-pass",
+    )
+
+    /**
+     * The name of the directive if [tokens] makes OpenVPN read a file, else null. Besides
+     * [fileDirectives], `http-proxy host port <auth-file>` (anything but auto/auto-nct) and
+     * `socks-proxy host port <auth-file>` read proxy credentials from a file.
+     */
+    fun fileReference(tokens: List<String>): String? {
+        val d = tokens.getOrNull(0) ?: return null
+        return when {
+            d in fileDirectives && tokens.size > 1 -> d
+            d == "http-proxy" && tokens.size > 3 && tokens[3] != "auto" && tokens[3] != "auto-nct" -> d
+            d == "socks-proxy" && tokens.size > 3 -> d
+            else -> null
+        }
+    }
+
+    /**
      * OpenVPN reads config lines with fgets into a 256-byte buffer, so the rest of a longer
      * line is parsed as a line of its own. Lines near that size are dropped instead.
      */
@@ -53,6 +81,7 @@ object ConfigSanitizer {
                     val directive = tokens[0]
                     when {
                         directive in dropped -> out.appendLine("# [plainVPN removed] ${printable(directive)}")
+                        fileReference(tokens) != null -> out.appendLine("# [plainVPN removed, reads a file] ${printable(directive)}")
                         directive == "auth-user-pass" && tokens.size > 1 -> {
                             out.appendLine("# [plainVPN: credentials come from the app]")
                             out.appendLine("auth-user-pass")

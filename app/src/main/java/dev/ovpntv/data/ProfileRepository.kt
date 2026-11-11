@@ -179,6 +179,11 @@ data class ConfigInfo(
             var unsupported: String? = null
 
             for (tokens in ConfigSanitizer.directives(config)) {
+                val file = ConfigSanitizer.fileReference(tokens)
+                if (file != null && unsupported == null) {
+                    unsupported = "The profile reads a separate file ('$file ${tokens[1]}'). plainVPN imports one file, " +
+                        "so put certificates and keys inline (<$file> ... </$file>) instead."
+                }
                 when (tokens[0]) {
                     "remote" -> if (!hasRemote) {
                         hasRemote = true

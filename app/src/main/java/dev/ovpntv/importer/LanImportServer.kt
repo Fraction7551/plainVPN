@@ -71,10 +71,16 @@ class LanImportServer(private val onImported: (String) -> Unit, private val onEr
             (remote is Inet6Address && (remote.address[0].toInt() and 0xfe) == 0xfc)
     }
 
-    /** Counts a PIN attempt; checked and counted under one lock so parallel requests can't slip past the limit. */
+    /**
+     * Counts a PIN attempt; checked and counted under one lock so parallel requests can't slip
+     * past the limit. A request with no PIN at all isn't counted: a web page on another device
+     * can post here without one (no custom header, so no CORS preflight) and would otherwise
+     * lock the real user out.
+     */
     private fun checkPin(given: String?): PinResult = synchronized(pinLock) {
         when {
             failedPins >= MAX_FAILED_PINS -> PinResult.LockedOut
+            given.isNullOrEmpty() -> PinResult.Wrong
             given == pin -> PinResult.Ok
             else -> { failedPins++; PinResult.Wrong }
         }
@@ -110,6 +116,8 @@ class LanImportServer(private val onImported: (String) -> Unit, private val onEr
         // The TV shows an IP address to open. A request for any other host name is a web page
         // that re-pointed its own domain at the TV (DNS rebinding), so it is refused.
         if (!isIpHost(headers["host"])) return respond(out, 403, "text/plain", "Open the address shown on the TV.")
+        // Browsers send Origin on cross-site requests; only this server's own page may post here.
+        if (!originAllowed(headers["origin"], headers["host"])) return respond(out, 403, "text/plain", "Requests from other sites are refused.")
 
         when {
             method == "GET" && (path == "/" || path.startsWith("/?")) -> respond(out, 200, "text/html; charset=utf-8", PAGE)
@@ -183,6 +191,10 @@ class LanImportServer(private val onImported: (String) -> Unit, private val onEr
             return parts.size == 4 && parts.all { p -> p.isNotEmpty() && p.length <= 3 && p.all { it in '0'..'9' } }
         }
         private val TUNNEL_PREFIXES = listOf("tun", "ppp", "ipsec", "wg")
+
+        /** True without an Origin header (same-site navigation, curl) or when it is this server itself. */
+        fun originAllowed(origin: String?, host: String?): Boolean =
+            origin == null || (host != null && origin.equals("http://$host", ignoreCase = true))
 
         /** Site-local IPv4 addresses of this device, for display. */
         fun localAddresses(): List<String> = runCatching {

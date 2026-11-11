@@ -140,6 +140,55 @@ class LogicTest {
     }
 
     @Test
+    fun sanitizerDropsDirectivesThatReadFiles() {
+        val input = """
+            remote vpn.example.com 1194
+            ca ca.crt
+            cert "client.crt"
+            key /data/data/dev.ovpntv/files/profiles/x/config.ovpn
+            tls-auth ta.key 1
+            askpass pass.txt
+            http-proxy proxy.example.com 8080 creds.txt basic
+            http-proxy proxy.example.com 8080 auto-nct
+            socks-proxy socks.example.com 1080 creds.txt
+            socks-proxy socks.example.com 1080
+            key-direction 1
+            <ca>
+            -----BEGIN CERTIFICATE-----
+            </ca>
+        """.trimIndent()
+        assertEquals(listOf("remote", "http-proxy", "socks-proxy", "key-direction"), liveDirectives(input))
+        val out = ConfigSanitizer.sanitize(input)
+        assertTrue(out.lines().any { it == "http-proxy proxy.example.com 8080 auto-nct" })
+        assertTrue(out.lines().any { it == "socks-proxy socks.example.com 1080" })
+        assertTrue(out.contains("-----BEGIN CERTIFICATE-----"))
+        assertFalse(out.contains("creds.txt"))
+
+        assertEquals("ca", ConfigSanitizer.fileReference(listOf("ca", "ca.crt")))
+        assertNull(ConfigSanitizer.fileReference(listOf("ca")))
+        assertNull(ConfigSanitizer.fileReference(listOf("http-proxy", "h", "80", "auto")))
+        assertEquals("http-proxy", ConfigSanitizer.fileReference(listOf("http-proxy", "h", "80", "f", "ntlm2")))
+    }
+
+    @Test
+    fun importRejectsProfilesThatReadFiles() {
+        val reason = ConfigInfo.parse("client\nremote x 1194\nca ca.crt\n").unsupportedReason
+        assertTrue(reason != null && reason.contains("'ca ca.crt'") && reason.contains("<ca>"))
+        assertNull(ConfigInfo.parse("client\nremote x 1194\n<ca>\nabc\n</ca>\n").unsupportedReason)
+    }
+
+    @Test
+    fun lanImportRefusesOtherOrigins() {
+        assertTrue(LanImportServer.originAllowed(null, "192.168.1.50:8080"))
+        assertTrue(LanImportServer.originAllowed("http://192.168.1.50:8080", "192.168.1.50:8080"))
+        assertTrue(LanImportServer.originAllowed("HTTP://192.168.1.50:8080", "192.168.1.50:8080"))
+        assertFalse(LanImportServer.originAllowed("http://evil.example.com", "192.168.1.50:8080"))
+        assertFalse(LanImportServer.originAllowed("http://192.168.1.50:8080", "192.168.1.50:8088"))
+        assertFalse(LanImportServer.originAllowed("null", "192.168.1.50:8080"))
+        assertFalse(LanImportServer.originAllowed("http://192.168.1.50:8080", null))
+    }
+
+    @Test
     fun lanImportOnlyAcceptsIpHosts() {
         assertTrue(LanImportServer.isIpHost("192.168.1.50:8080"))
         assertTrue(LanImportServer.isIpHost("10.0.0.5"))

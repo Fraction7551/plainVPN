@@ -380,7 +380,8 @@ class OpenVpnService : VpnService() {
     private inner class OpenVpnSession(profile: Profile, id: Int) : Session(profile) {
         private val dir = File(cacheDir, "run").apply { mkdirs() }
         private val socketFile = File(dir, "mgmt-$id.sock")
-        private val configFile = File(dir, "profile.ovpn")
+        /** Per session, so a stopping session's cleanup can't delete the next one's copy. */
+        private val configFile = File(dir, "profile-$id.ovpn")
         @Volatile private var process: Process? = null
         @Volatile private var management: ManagementClient? = null
         private var tun = TunConfig()
@@ -397,6 +398,8 @@ class OpenVpnService : VpnService() {
 
         override fun release() {
             management?.close()
+            // The sanitized copy carries the profile's keys; OpenVPN only reads it at startup.
+            configFile.delete()
         }
 
         override fun onNetworkChange() {
@@ -415,7 +418,9 @@ class OpenVpnService : VpnService() {
 
         override fun start() {
             try {
-                dir.listFiles()?.filter { it.name.startsWith("mgmt-") }?.forEach { it.delete() }
+                // Stale sockets and profile copies (a crash, or an older version's profile.ovpn).
+                dir.listFiles()?.filter { (it.name.startsWith("mgmt-") || it.name.startsWith("profile")) && it != configFile }
+                    ?.forEach { it.delete() }
                 configFile.writeText(ConfigSanitizer.sanitize(ProfileRepository.configFile(profile).readText()))
                 val exe = File(applicationInfo.nativeLibraryDir, "libovpnexec.so")
                 val command = listOf(
